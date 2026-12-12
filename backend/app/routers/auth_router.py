@@ -13,6 +13,7 @@ from __future__ import annotations
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -20,12 +21,36 @@ from app.db.session import get_db
 from app.models import SessionToken, User
 from app.services.auth_service import (
     GOOGLE_TOKEN_URI,
+    create_demo_session,
     initiate_oauth,
     revoke_session,
     validate_token,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+class DemoSessionResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    user: User
+
+
+@router.post(
+    "/demo",
+    response_model=DemoSessionResponse,
+    summary="Issue a signed JWT for the demo user",
+)
+async def demo_login(db: AsyncSession = Depends(get_db)) -> DemoSessionResponse:
+    """Create or reuse the demo user and return a real signed JWT session."""
+    session_token, user = await create_demo_session(db)
+    return DemoSessionResponse(
+        access_token=session_token.access_token,
+        token_type=session_token.token_type,
+        expires_in=session_token.expires_in,
+        user=user,
+    )
 
 
 # ── GET /auth/google ──────────────────────────────────────────────────────────

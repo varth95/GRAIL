@@ -45,6 +45,14 @@ def _make_app() -> FastAPI:
     async def docs_check():
         return {"ok": True}
 
+    @app.get("/health")
+    async def health():
+        return {"status": "ok"}
+
+    @app.get("/trends")
+    async def trends():
+        return {"trends": [], "trends_stale": False}
+
     return app
 
 
@@ -77,6 +85,20 @@ def test_openapi_json_is_exempt():
     """/openapi.json is exempt from JWT validation."""
     client = TestClient(_make_app(), raise_server_exceptions=False)
     resp = client.get("/openapi.json")
+    assert resp.status_code != 401
+
+
+def test_health_and_trends_are_exempt():
+    """/health and /trends are public and must not return 401."""
+    client = TestClient(_make_app(), raise_server_exceptions=False)
+    assert client.get("/health").status_code == 200
+    assert client.get("/trends").status_code == 200
+
+
+def test_options_preflight_is_exempt():
+    """CORS preflight OPTIONS requests must pass through without a JWT."""
+    client = TestClient(_make_app(), raise_server_exceptions=False)
+    resp = client.options("/protected")
     assert resp.status_code != 401
 
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import date
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,12 +27,18 @@ router = APIRouter(prefix="/recommend", tags=["recommend"])
 
 
 class RecommendRequest(BaseModel):
-    user_id: UUID
+    user_id: UUID | None = None
+
+
+def _resolve_user_id(body: RecommendRequest, request: Request) -> UUID:
+    if body.user_id is not None:
+        return body.user_id
+    return UUID(request.state.user_claims["sub"])
 
 
 async def _fetch_wardrobe(user_id: UUID, db: AsyncSession) -> list[GarmentItem]:
     result = await db.execute(
-        select(GarmentItemORM).where(GarmentItemORM.user_id == user_id)
+        select(GarmentItemORM).where(GarmentItemORM.user_id == str(user_id))
     )
     return [GarmentItem.model_validate(row) for row in result.scalars().all()]
 
@@ -48,10 +54,12 @@ def _fetch_trends_safe() -> list[TrendSignal]:
 @router.post("/outfits", response_model=list[OutfitSet], summary="Generate ranked outfit sets")
 async def recommend_outfits(
     body: RecommendRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> list[OutfitSet]:
     """Requirements: 4.1–4.7"""
-    wardrobe = await _fetch_wardrobe(body.user_id, db)
+    user_id = _resolve_user_id(body, request)
+    wardrobe = await _fetch_wardrobe(user_id, db)
     trends = _fetch_trends_safe()
     return generate_outfits(wardrobe, trends)
 
@@ -59,9 +67,11 @@ async def recommend_outfits(
 @router.post("/missing-links", response_model=list[MissingLinkItem], summary="Return missing-link suggestions")
 async def recommend_missing_links(
     body: RecommendRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> list[MissingLinkItem]:
     """Requirements: 6.1–6.5"""
-    wardrobe = await _fetch_wardrobe(body.user_id, db)
+    user_id = _resolve_user_id(body, request)
+    wardrobe = await _fetch_wardrobe(user_id, db)
     trends = _fetch_trends_safe()
     return find_missing_links(wardrobe, trends)

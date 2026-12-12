@@ -28,7 +28,10 @@ app = FastAPI(
 
 # ── Middleware ────────────────────────────────────────────────────────────────
 
-# CORS — tighten origins in production
+# JWT auth — exempts /auth/*, /health, /trends, and docs (see auth_middleware.py)
+app.add_middleware(JWTAuthMiddleware)
+
+# CORS — added after JWTAuthMiddleware so it wraps it and handles OPTIONS + error headers
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # tighten in production
@@ -36,9 +39,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# JWT auth — exempts /auth/* automatically (see auth_middleware.py)
-app.add_middleware(JWTAuthMiddleware)
 
 # ── Routers ───────────────────────────────────────────────────────────────────
 

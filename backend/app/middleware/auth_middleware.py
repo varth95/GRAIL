@@ -19,7 +19,7 @@ from app.services.auth_service import decode_session_token
 
 # Paths that do not require authentication.
 _EXEMPT_PREFIXES = ("/auth/",)
-_EXEMPT_EXACT = {"/docs", "/openapi.json", "/redoc"}
+_EXEMPT_EXACT = {"/docs", "/openapi.json", "/redoc", "/health", "/trends"}
 
 
 def _is_exempt(path: str) -> bool:
@@ -56,7 +56,7 @@ class JWTAuthMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
 
     async def dispatch(self, request: Request, call_next) -> Response:
-        if _is_exempt(request.url.path):
+        if request.method == "OPTIONS" or _is_exempt(request.url.path):
             return await call_next(request)
 
         auth_header: str | None = request.headers.get("Authorization")

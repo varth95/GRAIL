@@ -175,6 +175,38 @@ async def validate_token(id_token: str, db: AsyncSession) -> tuple[SessionToken,
     return session_token, user
 
 
+DEMO_USER_ID = "00000000-0000-0000-0000-000000000001"
+
+
+async def create_demo_session(db: AsyncSession) -> tuple[SessionToken, User]:
+    """Ensure the demo user exists in DB and issue a valid signed JWT session."""
+    result = await db.execute(select(UserORM).where(UserORM.google_id == "demo-user"))
+    user_orm: UserORM | None = result.scalar_one_or_none()
+
+    now = datetime.now(timezone.utc)
+    if user_orm is None:
+        user_orm = UserORM(
+            id=DEMO_USER_ID,
+            google_id="demo-user",
+            email="demo@grail.local",
+            display_name="Demo User",
+            avatar_url="",
+            vault_ready=False,
+            created_at=now,
+            last_login_at=now,
+        )
+        db.add(user_orm)
+    else:
+        user_orm.last_login_at = now
+
+    await db.commit()
+    await db.refresh(user_orm)
+
+    user = User.model_validate(user_orm)
+    session_token = _issue_jwt(str(user_orm.id))
+    return session_token, user
+
+
 async def revoke_session(session_token: str) -> None:
     """Invalidate a session token so it cannot be used again.
 

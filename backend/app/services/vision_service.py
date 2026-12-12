@@ -187,8 +187,9 @@ async def analyze_garment(
     image_url = store_image(image)
 
     # 6. Persist to DB
+    user_id_str = str(user_id)
     garment_orm = GarmentItemORM(
-        user_id=user_id,
+        user_id=user_id_str,
         image_url=image_url,
         category=classification.category,
         sub_category=classification.sub_category,
@@ -208,7 +209,7 @@ async def analyze_garment(
     # 8. Set vault_ready=True on first successful garment upload (Req 10.1, 10.3)
     from sqlalchemy import select
     from app.db.orm_models import UserORM
-    user_result = await db.execute(select(UserORM).where(UserORM.id == user_id))
+    user_result = await db.execute(select(UserORM).where(UserORM.id == user_id_str))
     user_orm = user_result.scalar_one_or_none()
     if user_orm is not None and not user_orm.vault_ready:
         user_orm.vault_ready = True
@@ -242,9 +243,9 @@ async def correct_color(
         )
 
     from sqlalchemy import select
-    query = select(GarmentItemORM).where(GarmentItemORM.id == garment_id)
+    query = select(GarmentItemORM).where(GarmentItemORM.id == str(garment_id))
     if user_id is not None:
-        query = query.where(GarmentItemORM.user_id == user_id)
+        query = query.where(GarmentItemORM.user_id == str(user_id))
 
     result = await db.execute(query)
     garment_orm: GarmentItemORM | None = result.scalar_one_or_none()
@@ -258,3 +259,14 @@ async def correct_color(
     await db.refresh(garment_orm)
 
     return GarmentItem.model_validate(garment_orm)
+
+
+async def list_garments(user_id: UUID, db: AsyncSession) -> list[GarmentItem]:
+    """Return all garments belonging to user_id ordered from newest to oldest."""
+    from sqlalchemy import select
+    result = await db.execute(
+        select(GarmentItemORM)
+        .where(GarmentItemORM.user_id == str(user_id))
+        .order_by(GarmentItemORM.uploaded_at.desc())
+    )
+    return [GarmentItem.model_validate(row) for row in result.scalars().all()]

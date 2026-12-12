@@ -1,18 +1,28 @@
 // ── Config ────────────────────────────────────────────────────────────────────
-const API = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-  ? 'http://localhost:8000'
-  : 'https://grail-6xqs.onrender.com';
+const isLocalEnv =
+  window.location.protocol === 'file:' ||
+  window.location.hostname === 'localhost' ||
+  window.location.hostname === '127.0.0.1';
+
+const API =
+  localStorage.getItem('grail_api_url') ||
+  (isLocalEnv ? 'http://localhost:8000' : 'https://grail-6xqs.onrender.com');
 
 // ── State ─────────────────────────────────────────────────────────────────────
 let garments = [];
+let currentOutfits = [];
+let currentOutfitSort = 'total';
 let pendingColorGarmentId = null;
-let currentUserId = '00000000-0000-0000-0000-000000000001'; // demo user
+let currentUserId = localStorage.getItem('grail_user_id') || '00000000-0000-0000-0000-000000000001';
+let authToken = localStorage.getItem('grail_token') || null;
+let serverOnline = false;
 
 // ── Init ──────────────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
   checkServer();
   setupNav();
   setupUpload();
+  setupSortPills();
   setupColorPicker();
   loadTrends();
   setInterval(checkServer, 10000);
@@ -24,20 +34,27 @@ async function checkServer() {
   try {
     const r = await fetch(`${API}/health`, { signal: AbortSignal.timeout(15000) });
     if (r.ok) {
+      const wasOffline = !serverOnline;
+      serverOnline = true;
       dot.classList.add('online');
       dot.title = 'Server online';
-      updateStats();
-      loadTrends(); // auto-load trends when server wakes up
+      if (wasOffline) {
+        await loadTrends();
+        await loadGarments();
+      }
     } else throw new Error();
   } catch {
+    const wasOnline = serverOnline;
+    serverOnline = false;
     dot.classList.remove('online');
     dot.title = 'Server is waking up... please wait 30 seconds and refresh';
-    // Show a helpful message
-    document.getElementById('trendsGrid').innerHTML = `
-      <div class="empty-state">
-        <i class="fas fa-moon"></i>
-        <p>Server is waking up — please wait 30 seconds then click Refresh Trends</p>
-      </div>`;
+    if (wasOnline) {
+      document.getElementById('trendsGrid').innerHTML = `
+        <div class="empty-state">
+          <i class="fas fa-moon"></i>
+          <p>Server is waking up — please wait 30 seconds then click Refresh Trends</p>
+        </div>`;
+    }
   }
 }
 
@@ -65,14 +82,12 @@ function showSection(id) {
 }
 
 // ── Stats ─────────────────────────────────────────────────────────────────────
-async function updateStats() {
-  try {
-    const r = await fetch(`${API}/trends`);
-    const data = await r.json();
-    animateNumber('statTrends', data.trends?.length || 0);
-  } catch {}
+function updateStats() {
+  const readyGarments = garments.filter(g => !g.color_pending);
+  const uppers = readyGarments.filter(g => g.category === 'UPPER_TORSO').length;
+  const lowers = readyGarments.filter(g => g.category === 'LOWER_BODY').length;
   animateNumber('statGarments', garments.length);
-  animateNumber('statOutfits', garments.filter(g => !g.color_pending).length > 0 ? garments.length * 2 : 0);
+  animateNumber('statOutfits', uppers * lowers);
 }
 
 function animateNumber(id, target) {
@@ -133,13 +148,9 @@ async function handleUpload(file) {
   const formData = new FormData();
   formData.append('file', file);
 
-  // Add a fake JWT for demo (backend middleware requires it)
-  const fakeToken = await getFakeToken();
-
   try {
-    const r = await fetch(`${API}/vision/analyze`, {
+    const r = await apiFetch('/vision/analyze', {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${fakeToken}` },
       body: formData,
     });
     const data = await r.json();
@@ -147,7 +158,7 @@ async function handleUpload(file) {
 
     if (r.ok) {
       const garment = data.garment;
-      garments.push(garment);
+      garments.unshift(garment);
       renderGarments();
       updateStats();
 
@@ -180,19 +191,29 @@ async function handleUpload(file) {
   }
 }
 
+// ── Vault Garments ────────────────────────────────────────────────────────────
+async function loadGarments() {
+  try {
+    const r = await apiFetch('/vision/garments');
+    if (!r.ok) return;
+    garments = await r.json();
+    renderGarments();
+    updateStats();
+  } catch {}
+}
+
 // ── Garment Rendering ─────────────────────────────────────────────────────────
 function renderGarments() {
   const grid = document.getElementById('garmentGrid');
   const empty = document.getElementById('vaultEmpty');
+
+  grid.querySelectorAll('.garment-card').forEach(c => c.remove());
 
   if (garments.length === 0) {
     if (empty) empty.style.display = 'block';
     return;
   }
   if (empty) empty.style.display = 'none';
-
-  // Remove existing cards (keep empty state)
-  grid.querySelectorAll('.garment-card').forEach(c => c.remove());
 
   garments.forEach(g => {
     const card = document.createElement('div');
@@ -218,41 +239,64 @@ function renderGarments() {
 }
 
 // ── Outfit Generation ─────────────────────────────────────────────────────────
+function setupSortPills() {
+  const sortKeys = ['total', 'trend', 'harmony'];
+  document.querySelectorAll('.sort-pills .pill').forEach((pill, idx) => {
+    pill.addEventListener('click', () => {
+      document.querySelectorAll('.sort-pills .pill').forEach(p => p.classList.remove('active'));
+      pill.classList.add('active');
+      currentOutfitSort = sortKeys[idx] || 'total';
+      if (currentOutfits.length > 0) {
+        renderOutfits(currentOutfits, false);
+      }
+    });
+  });
+}
+
 async function generateOutfits() {
   showLoader('Generating your outfits...');
-  const fakeToken = await getFakeToken();
 
   try {
-    const r = await fetch(`${API}/recommend/outfits`, {
+    const r = await apiFetch('/recommend/outfits', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${fakeToken}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_id: currentUserId }),
     });
     const outfits = await r.json();
     hideLoader();
-    renderOutfits(outfits);
+    if (!r.ok) {
+      toast(outfits.detail || 'Could not generate outfits', 'error');
+      return;
+    }
+    currentOutfits = Array.isArray(outfits) ? outfits : [];
+    renderOutfits(currentOutfits);
   } catch {
     hideLoader();
-    toast('Could not reach server', 'error');
-    // Show demo outfits
-    renderOutfits(getDemoOutfits());
+    toast('Could not reach server — showing demo outfits', 'error');
+    currentOutfits = getDemoOutfits();
+    renderOutfits(currentOutfits);
   }
 }
 
-function renderOutfits(outfits) {
+function renderOutfits(outfits, showToast = true) {
   const grid = document.getElementById('outfitGrid');
   const empty = document.getElementById('stylistEmpty');
   grid.querySelectorAll('.outfit-card').forEach(c => c.remove());
 
   if (!outfits || outfits.length === 0) {
     if (empty) empty.style.display = 'block';
-    toast('No outfits yet — add garments to your Vault first!', 'info');
+    if (showToast) toast('No outfits yet — add upper & lower garments to your Vault!', 'info');
     return;
   }
   if (empty) empty.style.display = 'none';
+
+  const scoreField =
+    currentOutfitSort === 'trend'
+      ? 'trend_score'
+      : currentOutfitSort === 'harmony'
+        ? 'harmony_score'
+        : 'total_score';
+  const sorted = [...outfits].sort((a, b) => (b[scoreField] || 0) - (a[scoreField] || 0));
 
   const colors = [
     ['#667eea','#764ba2'], ['#f093fb','#f5576c'], ['#4facfe','#00f2fe'],
@@ -261,9 +305,14 @@ function renderOutfits(outfits) {
     ['#d4fc79','#96e6a1'],
   ];
 
-  outfits.forEach((outfit, i) => {
+  sorted.forEach((outfit, i) => {
     const c1 = colors[i % colors.length];
     const c2 = colors[(i + 3) % colors.length];
+    const upperBg = outfit.upper_item?.color_hex || `linear-gradient(135deg,${c1[0]},${c1[1]})`;
+    const lowerBg = outfit.lower_item?.color_hex || `linear-gradient(135deg,${c2[0]},${c2[1]})`;
+    const upperLabel = outfit.upper_item?.sub_category || '';
+    const lowerLabel = outfit.lower_item?.sub_category || '';
+    const pairText = upperLabel && lowerLabel ? ` · ${upperLabel} + ${lowerLabel}` : '';
     const totalPct = Math.round((outfit.total_score || 0) * 100);
     const trendPct = Math.round((outfit.trend_score || 0) * 100);
     const harmonyPct = Math.round((outfit.harmony_score || 0) * 100);
@@ -272,11 +321,11 @@ function renderOutfits(outfits) {
     card.className = 'outfit-card';
     card.innerHTML = `
       <div class="outfit-visual">
-        <div class="outfit-upper" style="background:linear-gradient(135deg,${c1[0]},${c1[1]})">
-          <i class="fas fa-tshirt" style="color:rgba(255,255,255,0.6)"></i>
+        <div class="outfit-upper" style="background:${upperBg}">
+          <i class="fas fa-tshirt" style="color:rgba(255,255,255,0.75)"></i>
         </div>
-        <div class="outfit-lower" style="background:linear-gradient(135deg,${c2[0]},${c2[1]})">
-          <i class="fas fa-socks" style="color:rgba(255,255,255,0.6)"></i>
+        <div class="outfit-lower" style="background:${lowerBg}">
+          <i class="fas fa-socks" style="color:rgba(255,255,255,0.75)"></i>
         </div>
       </div>
       <div class="outfit-meta">
@@ -285,13 +334,13 @@ function renderOutfits(outfits) {
           <div class="score-chip score-trend"><i class="fas fa-chart-line"></i> ${trendPct}%</div>
           <div class="score-chip score-harmony"><i class="fas fa-palette"></i> ${harmonyPct}%</div>
         </div>
-        <div class="outfit-label">Outfit #${i + 1} · ${totalPct >= 80 ? '🔥 Fire look' : totalPct >= 60 ? '✨ Solid pick' : '👍 Good combo'}</div>
+        <div class="outfit-label">Outfit #${i + 1}${pairText} · ${totalPct >= 80 ? '🔥 Fire look' : totalPct >= 60 ? '✨ Solid pick' : '👍 Good combo'}</div>
       </div>`;
     grid.appendChild(card);
   });
 
-  toast(`${outfits.length} outfit${outfits.length !== 1 ? 's' : ''} generated!`, 'success');
-  animateNumber('statOutfits', outfits.length);
+  if (showToast) toast(`${sorted.length} outfit${sorted.length !== 1 ? 's' : ''} generated!`, 'success');
+  animateNumber('statOutfits', sorted.length);
 }
 
 function getDemoOutfits() {
@@ -373,19 +422,19 @@ function getDemoTrends() {
 // ── Missing Links ─────────────────────────────────────────────────────────────
 async function loadMissingLinks() {
   showLoader('Finding your missing links...');
-  const fakeToken = await getFakeToken();
 
   try {
-    const r = await fetch(`${API}/recommend/missing-links`, {
+    const r = await apiFetch('/recommend/missing-links', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${fakeToken}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_id: currentUserId }),
     });
     const items = await r.json();
     hideLoader();
+    if (!r.ok) {
+      toast(items.detail || 'Could not load missing links', 'error');
+      return;
+    }
     renderMissingLinks(items);
   } catch {
     hideLoader();
@@ -461,16 +510,12 @@ function setSwatch(hex) {
 async function submitColorCorrection() {
   if (!pendingColorGarmentId) return;
   const hex = document.getElementById('colorPicker').value.toUpperCase();
-  const fakeToken = await getFakeToken();
 
   showLoader('Saving color...');
   try {
-    const r = await fetch(`${API}/vision/garments/${pendingColorGarmentId}/color`, {
+    const r = await apiFetch(`/vision/garments/${pendingColorGarmentId}/color`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${fakeToken}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ color_hex: hex }),
     });
     hideLoader();
@@ -478,14 +523,15 @@ async function submitColorCorrection() {
       const updated = await r.json();
       const idx = garments.findIndex(g => g.id === pendingColorGarmentId);
       if (idx !== -1) {
-        garments[idx].color_hex = hex;
-        garments[idx].color_pending = false;
+        garments[idx] = updated;
       }
       renderGarments();
+      updateStats();
       closeColorModal();
       toast(`Color updated to ${hex}!`, 'success');
     } else {
-      toast('Invalid color format', 'error');
+      const err = await r.json().catch(() => ({}));
+      toast(err.detail || 'Invalid color format', 'error');
     }
   } catch {
     hideLoader();
@@ -493,19 +539,50 @@ async function submitColorCorrection() {
   }
 }
 
-// ── Auth Helper (demo token) ──────────────────────────────────────────────────
-async function getFakeToken() {
-  // For demo: get a token from the server using a test endpoint
-  // In production this would be a real Google OAuth token
-  try {
-    // Try to use a cached token
-    if (window._demoToken) return window._demoToken;
-    // Generate a simple demo token via the auth service directly
-    // Since we don't have real OAuth, we'll use a workaround
-    return 'demo-token-placeholder';
-  } catch {
-    return 'demo-token-placeholder';
+// ── Auth Helper ───────────────────────────────────────────────────────────────
+async function ensureSession(forceRefresh = false) {
+  if (!forceRefresh && authToken) {
+    return authToken;
   }
+
+  const r = await fetch(`${API}/auth/demo`, { method: 'POST' });
+  if (!r.ok) {
+    throw new Error(`Demo authentication failed (${r.status})`);
+  }
+  const data = await r.json();
+  authToken = data.access_token;
+  if (data.user?.id) {
+    currentUserId = data.user.id;
+    localStorage.setItem('grail_user_id', currentUserId);
+  }
+  localStorage.setItem('grail_token', authToken);
+  return authToken;
+}
+
+async function getFakeToken() {
+  return ensureSession();
+}
+
+async function apiFetch(path, options = {}) {
+  let token = await ensureSession();
+  const buildHeaders = (t) => ({
+    ...(options.headers || {}),
+    'Authorization': `Bearer ${t}`,
+  });
+
+  let resp = await fetch(`${API}${path}`, {
+    ...options,
+    headers: buildHeaders(token),
+  });
+
+  if (resp.status === 401) {
+    token = await ensureSession(true);
+    resp = await fetch(`${API}${path}`, {
+      ...options,
+      headers: buildHeaders(token),
+    });
+  }
+  return resp;
 }
 
 // ── Toast ─────────────────────────────────────────────────────────────────────

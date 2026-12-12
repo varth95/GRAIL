@@ -18,9 +18,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
 from app.models import GarmentAnalysisResult, GarmentItem
-from app.services.vision_service import analyze_garment, correct_color
+from app.services.vision_service import analyze_garment, correct_color, list_garments
 
 router = APIRouter(prefix="/vision", tags=["vision"])
+
+
+@router.get("/garments", response_model=list[GarmentItem], summary="List user garments")
+async def list_garments_endpoint(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> list[GarmentItem]:
+    """Return all garments saved in the authenticated user's vault."""
+    claims = request.state.user_claims
+    user_id = uuid.UUID(claims["sub"])
+    return await list_garments(user_id, db)
 
 
 @router.post("/analyze", response_model=GarmentAnalysisResult, summary="Analyze garment image")
@@ -62,6 +73,7 @@ class ColorCorrectionRequest(BaseModel):
 async def correct_color_endpoint(
     garment_id: uuid.UUID,
     body: ColorCorrectionRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> GarmentItem:
     """Apply a user-supplied color correction to a garment.
@@ -70,7 +82,9 @@ async def correct_color_endpoint(
 
     Requirements: 3.3, 3.4
     """
+    claims = request.state.user_claims
+    user_id = uuid.UUID(claims["sub"])
     try:
-        return await correct_color(garment_id, body.color_hex, db)
+        return await correct_color(garment_id, body.color_hex, db, user_id=user_id)
     except ValueError as exc:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
